@@ -365,7 +365,14 @@ function TripMap({ points, center }: { points: MapPoint[]; center: [number, numb
         const name = document.createElement('strong')
         name.textContent = point.name
         popup.append(name, document.createElement('br'), document.createTextNode(point.kind))
-        return L.marker([point.lat, point.lng]).addTo(activeMap).bindPopup(popup)
+        const fillColor = point.kind === 'Restaurant' ? '#d8894d' : point.kind === 'Walk' ? '#4d927d' : '#2874a6'
+        return L.circleMarker([point.lat, point.lng], {
+          radius: 8,
+          color: '#ffffff',
+          weight: 2,
+          fillColor,
+          fillOpacity: 1,
+        }).addTo(activeMap).bindPopup(popup)
       })
       if (markers.length > 1) activeMap.fitBounds(L.featureGroup(markers).getBounds().pad(0.14), { maxZoom: 14 })
       else if (markers.length === 1) activeMap.setView([points[0].lat, points[0].lng], 14)
@@ -399,6 +406,11 @@ function TripMap({ points, center }: { points: MapPoint[]; center: [number, numb
   }, [center, points])
   return <div className="map-canvas" ref={mapElement} aria-label="Map showing every itinerary place">
     {mapError && <p className="map-error" role="status">{mapError}</p>}
+    <div className="map-legend" aria-label="Map legend">
+      <span><i className="legend-food" />Dining</span>
+      <span><i className="legend-sight" />Sights &amp; activities</span>
+      <span><i className="legend-walk" />Walks</span>
+    </div>
   </div>
 }
 
@@ -726,24 +738,8 @@ function App() {
             <section className="time-choice" key={group.key}><h3>{group.label}</h3><div>{group.values.map((value) =>
               <button key={value} className={answers[group.key] === value ? 'time-option selected' : 'time-option'} onClick={() => update(group.key, value)}>{value}</button>)}</div></section>)}
         </div>}
-        {activeQuestion === 'food' && <><p className="choice-examples-note">Ideas from your list appear under matching categories. We check their map locations before adding them to a plan.</p><div className="option-grid">{foodChoices.map((item) => {
-          const examples = (recommendedChoices[answers.destination]?.food ?? [])
-            .filter((choice) => choice.category === item)
-            .map((choice) => choice.name)
-          return <button key={item} className={answers.food.includes(item) ? 'option-card selected' : 'option-card'} onClick={() => toggle('food', item)}>
-            <span className="option-copy"><span>{item}</span>{examples.length > 0 && <small>From your list: {examples.join(' · ')}</small>}</span>
-            {answers.food.includes(item) && <Check size={17} />}
-          </button>
-        })}</div></>}
-        {activeQuestion === 'activities' && <><p className="choice-examples-note">Ideas from your list appear under matching categories. We check their map locations before adding them to a plan.</p><div className="option-grid">{activityChoices.map((item) => {
-          const examples = (recommendedChoices[answers.destination]?.sights ?? [])
-            .filter((choice) => choice.category === item)
-            .map((choice) => choice.name)
-          return <button key={item} className={answers.activities.includes(item) ? 'option-card selected' : 'option-card'} onClick={() => toggle('activities', item)}>
-            <span className="option-copy"><span>{item}</span>{examples.length > 0 && <small>From your list: {examples.join(' · ')}</small>}</span>
-            {answers.activities.includes(item) && <Check size={17} />}
-          </button>
-        })}</div></>}
+        {activeQuestion === 'food' && <div className="option-grid">{foodChoices.map((item) => <button key={item} className={answers.food.includes(item) ? 'option-card selected' : 'option-card'} onClick={() => toggle('food', item)}><span>{item}</span>{answers.food.includes(item) && <Check size={17} />}</button>)}</div>}
+        {activeQuestion === 'activities' && <div className="option-grid">{activityChoices.map((item) => <button key={item} className={answers.activities.includes(item) ? 'option-card selected' : 'option-card'} onClick={() => toggle('activities', item)}><span>{item}</span>{answers.activities.includes(item) && <Check size={17} />}</button>)}</div>}
         {activeQuestion === 'age' && <div className="option-grid">{['Under 18', '18–24', '25–34', '35–44', '45–54', '55+'].map((item) => <button key={item} className={answers.age === item ? 'option-card selected' : 'option-card'} onClick={() => update('age', item)}><span>{item}</span>{answers.age === item && <Check size={17} />}</button>)}</div>}
         {activeQuestion === 'budget' && <div className="option-grid">{['Under $50', '$50–100', '$100–200', '$200–300', '$300+'].map((item) => <button key={item} className={answers.budget === item ? 'option-card selected' : 'option-card'} onClick={() => update('budget', item)}><span>{item} / day</span>{answers.budget === item && <Check size={17} />}</button>)}</div>}
         {activeQuestion === 'transport' && <div className="option-grid">{transportChoices.map((item) => <button key={item} className={answers.transport.includes(item) ? 'option-card selected' : 'option-card'} onClick={() => toggle('transport', item)}><span>{item}</span>{answers.transport.includes(item) && <Check size={17} />}</button>)}</div>}

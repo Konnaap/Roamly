@@ -148,9 +148,6 @@
 .time-option.selected { border-color: var(--blue); background: var(--blue-pale); color: var(--blue-dark); }
 .option-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; max-width: 650px; }
 .option-card { min-height: 52px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255,255,255,.86); color: #4b6172; display: flex; align-items: center; justify-content: space-between; padding: 0 15px; font-size: 13px; font-weight: 600; text-align: left; transition: .15s ease; }
-.option-copy { display: flex; flex-direction: column; gap: 5px; padding: 10px 0; }
-.option-copy small { color: #718595; font-size: 10px; font-weight: 400; line-height: 1.45; }
-.choice-examples-note { max-width: 650px; margin: -12px 0 14px; color: #748390; font-size: 11px; line-height: 1.5; }
 .option-card:hover { border-color: #7aaac9; transform: translateY(-1px); }
 .option-card.selected { border-color: var(--blue); background: #edf6fb; color: var(--blue-dark); box-shadow: inset 0 0 0 1px var(--blue); }
 .counter-choice { width: 280px; height: 100px; border: 1px solid var(--line); background: white; border-radius: 10px; display: grid; grid-template-columns: 65px 1fr 65px; align-items: center; }
@@ -227,6 +224,12 @@
 .map-top h3 { margin: 0; color: #29485f; font-family: 'Playfair Display', Georgia, serif; font-size: 15px; }
 .map-canvas { position: relative; width: 100%; height: 100%; min-height: 300px; }
 .map-error { position: absolute; z-index: 1000; top: 12px; left: 12px; right: 12px; margin: 0; padding: 10px 12px; border: 1px solid #c9dce8; border-radius: 6px; background: #f3f9fc; color: #426a83; font-size: 11px; }
+.map-legend { position: absolute; z-index: 1000; top: 12px; right: 12px; display: grid; gap: 7px; padding: 10px 12px; border: 1px solid rgba(220,232,240,.9); border-radius: 7px; background: rgba(255,255,255,.94); box-shadow: 0 3px 12px rgba(31,71,100,.12); }
+.map-legend span { display: flex; align-items: center; gap: 7px; color: #536c7d; font-size: 10px; white-space: nowrap; }
+.map-legend i { width: 10px; height: 10px; border: 1px solid white; border-radius: 50%; box-shadow: 0 0 0 1px rgba(40,65,82,.18); }
+.legend-food { background: #d8894d; }
+.legend-sight { background: #2874a6; }
+.legend-walk { background: #4d927d; }
 .hotel-card { position: absolute; left: 15px; right: 15px; bottom: 15px; min-height: 62px; background: rgba(255,255,255,.97); border-radius: 7px; box-shadow: 0 7px 22px rgba(31,71,100,.17); display: flex; align-items: center; gap: 9px; padding: 9px 11px; pointer-events: none; }
 .hotel-icon { width: 39px; height: 39px; border-radius: 6px; background: var(--blue-pale); color: var(--blue); display: grid; place-items: center; }
 .hotel-card p { margin: 0 0 3px; color: #92a0a9; font-size: 8px; text-transform: uppercase; }
