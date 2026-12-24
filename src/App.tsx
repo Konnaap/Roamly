@@ -328,17 +328,31 @@ function TripMap({ points, center }: { points: MapPoint[]; center: [number, numb
   useEffect(() => {
     if (!mapElement.current) return
     let map: L.Map | undefined
+    let basemap: L.Layer | undefined
+    let usingRasterFallback = false
     let cancelled = false
+    const showRasterFallback = () => {
+      if (cancelled || !map || usingRasterFallback) return
+      usingRasterFallback = true
+      if (basemap) map.removeLayer(basemap)
+      map.attributionControl.removeAttribution(
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, ' +
+        '&copy; <a href="https://github.com/giggls/openstreetmap-carto-de">OpenStreetMap Carto German</a>',
+      )
+      const raster = L.tileLayer('https://tile.openstreetmap.de/{z}/{x}/{y}.png', {
+        maxZoom: 18,
+        referrerPolicy: 'strict-origin-when-cross-origin',
+        attribution:
+          '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, ' +
+          '&copy; <a href="https://github.com/giggls/openstreetmap-carto-de">OpenStreetMap Carto German</a>',
+      }).addTo(map)
+      raster.on('tileerror', () => {
+        if (!cancelled) setMapError('Map tiles could not be loaded. Please check your connection and try again.')
+      })
+      setMapError('The vector map is unavailable; showing a compatible raster map instead.')
+    }
     const initializeMap = async () => {
-      const [maplibre, plugin, worker] = await Promise.all([
-        import('maplibre-gl'),
-        import('@maplibre/maplibre-gl-leaflet'),
-        import('maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'),
-      ])
-      if (cancelled || !mapElement.current) return
-      await import('maplibre-gl/dist/maplibre-gl.css')
-      if (cancelled || !mapElement.current) return
-      maplibre.setWorkerUrl(worker.default)
+      if (!mapElement.current) return
       const activeMap = L.map(mapElement.current, { scrollWheelZoom: false }).setView(center, 13)
       map = activeMap
       activeMap.attributionControl.setPrefix(false)
@@ -346,17 +360,6 @@ function TripMap({ points, center }: { points: MapPoint[]; center: [number, numb
         '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, ' +
         '&copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a>',
       )
-      const basemap = plugin.maplibreGL({
-        style: 'https://tiles.openfreemap.org/styles/liberty',
-        attributionControl: false,
-      }).addTo(activeMap)
-      const maplibreMap = basemap.getMaplibreMap()
-      maplibreMap.on('load', () => {
-        if (!cancelled) setMapError('')
-      })
-      maplibreMap.on('error', (event) => {
-        if (!cancelled && event.error) setMapError(event.error.message)
-      })
       const markers = points.map((point) => {
         const popup = document.createElement('div')
         const name = document.createElement('strong')
@@ -366,16 +369,36 @@ function TripMap({ points, center }: { points: MapPoint[]; center: [number, numb
       })
       if (markers.length > 1) activeMap.fitBounds(L.featureGroup(markers).getBounds().pad(0.14), { maxZoom: 14 })
       else if (markers.length === 1) activeMap.setView([points[0].lat, points[0].lng], 14)
+
+      const [maplibre, plugin, worker] = await Promise.all([
+        import('maplibre-gl'),
+        import('@maplibre/maplibre-gl-leaflet'),
+        import('maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'),
+      ])
+      if (cancelled || !mapElement.current) return
+      await import('maplibre-gl/dist/maplibre-gl.css')
+      if (cancelled || !mapElement.current) return
+      maplibre.setWorkerUrl(worker.default)
+      const vectorBasemap = plugin.maplibreGL({
+        style: 'https://tiles.openfreemap.org/styles/liberty',
+        attributionControl: false,
+      })
+      basemap = vectorBasemap
+      vectorBasemap.addTo(activeMap)
+      const maplibreMap = vectorBasemap.getMaplibreMap()
+      maplibreMap.on('load', () => {
+        if (!cancelled && !usingRasterFallback) setMapError('')
+      })
+      maplibreMap.on('error', showRasterFallback)
     }
     void initializeMap().catch((error: unknown) => {
-      if (!cancelled) {
-        setMapError(error instanceof Error ? error.message : 'The map could not be loaded.')
-      }
+      if (map) showRasterFallback()
+      else if (!cancelled) setMapError(error instanceof Error ? error.message : 'The map could not be loaded.')
     })
     return () => { cancelled = true; map?.remove() }
   }, [center, points])
   return <div className="map-canvas" ref={mapElement} aria-label="Map showing every itinerary place">
-    {mapError && <p className="map-error" role="alert">{mapError}</p>}
+    {mapError && <p className="map-error" role="status">{mapError}</p>}
   </div>
 }
 
@@ -703,8 +726,24 @@ function App() {
             <section className="time-choice" key={group.key}><h3>{group.label}</h3><div>{group.values.map((value) =>
               <button key={value} className={answers[group.key] === value ? 'time-option selected' : 'time-option'} onClick={() => update(group.key, value)}>{value}</button>)}</div></section>)}
         </div>}
-        {activeQuestion === 'food' && <div className="option-grid">{foodChoices.map((item) => <button key={item} className={answers.food.includes(item) ? 'option-card selected' : 'option-card'} onClick={() => toggle('food', item)}><span>{item}</span>{answers.food.includes(item) && <Check size={17} />}</button>)}</div>}
-        {activeQuestion === 'activities' && <div className="option-grid">{activityChoices.map((item) => <button key={item} className={answers.activities.includes(item) ? 'option-card selected' : 'option-card'} onClick={() => toggle('activities', item)}><span>{item}</span>{answers.activities.includes(item) && <Check size={17} />}</button>)}</div>}
+        {activeQuestion === 'food' && <><p className="choice-examples-note">Ideas from your list appear under matching categories. We check their map locations before adding them to a plan.</p><div className="option-grid">{foodChoices.map((item) => {
+          const examples = (recommendedChoices[answers.destination]?.food ?? [])
+            .filter((choice) => choice.category === item)
+            .map((choice) => choice.name)
+          return <button key={item} className={answers.food.includes(item) ? 'option-card selected' : 'option-card'} onClick={() => toggle('food', item)}>
+            <span className="option-copy"><span>{item}</span>{examples.length > 0 && <small>From your list: {examples.join(' · ')}</small>}</span>
+            {answers.food.includes(item) && <Check size={17} />}
+          </button>
+        })}</div></>}
+        {activeQuestion === 'activities' && <><p className="choice-examples-note">Ideas from your list appear under matching categories. We check their map locations before adding them to a plan.</p><div className="option-grid">{activityChoices.map((item) => {
+          const examples = (recommendedChoices[answers.destination]?.sights ?? [])
+            .filter((choice) => choice.category === item)
+            .map((choice) => choice.name)
+          return <button key={item} className={answers.activities.includes(item) ? 'option-card selected' : 'option-card'} onClick={() => toggle('activities', item)}>
+            <span className="option-copy"><span>{item}</span>{examples.length > 0 && <small>From your list: {examples.join(' · ')}</small>}</span>
+            {answers.activities.includes(item) && <Check size={17} />}
+          </button>
+        })}</div></>}
         {activeQuestion === 'age' && <div className="option-grid">{['Under 18', '18–24', '25–34', '35–44', '45–54', '55+'].map((item) => <button key={item} className={answers.age === item ? 'option-card selected' : 'option-card'} onClick={() => update('age', item)}><span>{item}</span>{answers.age === item && <Check size={17} />}</button>)}</div>}
         {activeQuestion === 'budget' && <div className="option-grid">{['Under $50', '$50–100', '$100–200', '$200–300', '$300+'].map((item) => <button key={item} className={answers.budget === item ? 'option-card selected' : 'option-card'} onClick={() => update('budget', item)}><span>{item} / day</span>{answers.budget === item && <Check size={17} />}</button>)}</div>}
         {activeQuestion === 'transport' && <div className="option-grid">{transportChoices.map((item) => <button key={item} className={answers.transport.includes(item) ? 'option-card selected' : 'option-card'} onClick={() => toggle('transport', item)}><span>{item}</span>{answers.transport.includes(item) && <Check size={17} />}</button>)}</div>}
