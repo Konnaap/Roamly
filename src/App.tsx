@@ -209,7 +209,51 @@ type OverpassElement = {
   tags?: Record<string, string>
 }
 
-const normalizeName = (name: string) => name.trim().toLocaleLowerCase()
+const normalizeName = (name: string) => name
+  .normalize('NFKD')
+  .replace(/\p{Diacritic}/gu, '')
+  .toLocaleLowerCase()
+  .replace(/[^\p{Letter}\p{Number}]+/gu, ' ')
+  .trim()
+
+async function locateRecommendedPlace(name: string, city: City): Promise<{ name: string; lat: number; lng: number; address: string }> {
+  const [lat, lng] = city.center
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const query = `[out:json][timeout:20];nwr(around:20000,${lat},${lng})[name~"^(${escapedName})$",i];out center tags;`
+  const response = await fetch('https://overpass-api.de/api/interpreter', {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+    body: `data=${encodeURIComponent(query)}`,
+  })
+  if (!response.ok) throw new Error(`Place lookup failed (${response.status})`)
+  const result = await response.json() as { elements?: OverpassElement[] }
+  if (!Array.isArray(result.elements)) throw new Error('Map service returned an invalid place list.')
+  const targetName = normalizeName(name)
+  const targetCity = normalizeName(city.city)
+  const matches = result.elements.flatMap((element) => {
+    const foundName = element.tags?.name?.trim()
+    const point = element.center ?? (element.lat !== undefined && element.lon !== undefined
+      ? { lat: element.lat, lon: element.lon }
+      : undefined)
+    if (!foundName || normalizeName(foundName) !== targetName || !point ||
+      !Number.isFinite(point.lat) || !Number.isFinite(point.lon)) return []
+    const mappedCity = element.tags?.['addr:city'] ?? element.tags?.['contact:city']
+    if (mappedCity && normalizeName(mappedCity) !== targetCity) return []
+    const address = [
+      element.tags?.['addr:housenumber'] ?? element.tags?.['contact:housenumber'],
+      element.tags?.['addr:street'] ?? element.tags?.['contact:street'],
+      element.tags?.['addr:suburb'],
+      mappedCity ?? city.city,
+      element.tags?.['addr:country'] ?? city.country,
+    ].filter(Boolean).join(', ')
+    return [{ name: foundName, lat: point.lat, lng: point.lon, address: address || `${city.city}, ${city.country}` }]
+  })
+  const match = matches.sort((left, right) =>
+    Math.hypot(left.lat - lat, left.lng - lng) - Math.hypot(right.lat - lat, right.lng - lng),
+  )[0]
+  if (!match) throw new Error(`No exact mapped location for “${name}” was found in ${city.city}.`)
+  return match
+}
 
 async function loadOpenStreetMapPlaces(city: City, signal: AbortSignal): Promise<Pick<City, 'sights' | 'food' | 'walks'>> {
   const [lat, lng] = city.center
@@ -280,20 +324,59 @@ ${exactNames ? `nwr(around:20000,${lat},${lng})[name~"^(${exactNames})$",i];out 
 
 function TripMap({ points, center }: { points: MapPoint[]; center: [number, number] }) {
   const mapElement = useRef<HTMLDivElement>(null)
+  const [mapError, setMapError] = useState('')
   useEffect(() => {
     if (!mapElement.current) return
-    const map = L.map(mapElement.current, { scrollWheelZoom: false }).setView(center, 13)
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap contributors', maxZoom: 19,
-    }).addTo(map)
-    const markers = points.map((point) =>
-      L.marker([point.lat, point.lng]).addTo(map).bindPopup(`<strong>${point.name}</strong><br>${point.kind}`),
-    )
-    if (markers.length > 1) map.fitBounds(L.featureGroup(markers).getBounds().pad(0.14), { maxZoom: 14 })
-    else if (markers.length === 1) map.setView([points[0].lat, points[0].lng], 14)
-    return () => { map.remove() }
+    let map: L.Map | undefined
+    let cancelled = false
+    const initializeMap = async () => {
+      const [maplibre, plugin, worker] = await Promise.all([
+        import('maplibre-gl'),
+        import('@maplibre/maplibre-gl-leaflet'),
+        import('maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'),
+      ])
+      if (cancelled || !mapElement.current) return
+      await import('maplibre-gl/dist/maplibre-gl.css')
+      if (cancelled || !mapElement.current) return
+      maplibre.setWorkerUrl(worker.default)
+      const activeMap = L.map(mapElement.current, { scrollWheelZoom: false }).setView(center, 13)
+      map = activeMap
+      activeMap.attributionControl.setPrefix(false)
+      activeMap.attributionControl.addAttribution(
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, ' +
+        '&copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a>',
+      )
+      const basemap = plugin.maplibreGL({
+        style: 'https://tiles.openfreemap.org/styles/liberty',
+        attributionControl: false,
+      }).addTo(activeMap)
+      const maplibreMap = basemap.getMaplibreMap()
+      maplibreMap.on('load', () => {
+        if (!cancelled) setMapError('')
+      })
+      maplibreMap.on('error', (event) => {
+        if (!cancelled && event.error) setMapError(event.error.message)
+      })
+      const markers = points.map((point) => {
+        const popup = document.createElement('div')
+        const name = document.createElement('strong')
+        name.textContent = point.name
+        popup.append(name, document.createElement('br'), document.createTextNode(point.kind))
+        return L.marker([point.lat, point.lng]).addTo(activeMap).bindPopup(popup)
+      })
+      if (markers.length > 1) activeMap.fitBounds(L.featureGroup(markers).getBounds().pad(0.14), { maxZoom: 14 })
+      else if (markers.length === 1) activeMap.setView([points[0].lat, points[0].lng], 14)
+    }
+    void initializeMap().catch((error: unknown) => {
+      if (!cancelled) {
+        setMapError(error instanceof Error ? error.message : 'The map could not be loaded.')
+      }
+    })
+    return () => { cancelled = true; map?.remove() }
   }, [center, points])
-  return <div className="map-canvas" ref={mapElement} aria-label="Map showing every itinerary place" />
+  return <div className="map-canvas" ref={mapElement} aria-label="Map showing every itinerary place">
+    {mapError && <p className="map-error" role="alert">{mapError}</p>}
+  </div>
 }
 
 function App() {
@@ -304,6 +387,8 @@ function App() {
   const [selectedPlace, setSelectedPlace] = useState<Place | null>(null)
   const [activeDay, setActiveDay] = useState(0)
   const [swaps, setSwaps] = useState<Record<string, Place>>({})
+  const [resolvingChoice, setResolvingChoice] = useState<string | null>(null)
+  const [recommendationErrors, setRecommendationErrors] = useState<Record<string, string>>({})
   const [catalog, setCatalog] = useState<City | null>(null)
   const [catalogLoading, setCatalogLoading] = useState(false)
   const [catalogError, setCatalogError] = useState(false)
@@ -417,6 +502,45 @@ function App() {
     setCatalogError(false)
     setSubmitted(true)
   }
+  const addRecommendedChoice = async (
+    slotId: string,
+    choice: { category: string; name: string },
+    kind: 'Restaurant' | 'Sight' | 'Walk',
+    errorKey = slotId,
+  ) => {
+    if (!city) return
+    const key = `${slotId}:${normalizeName(choice.name)}`
+    setResolvingChoice(key)
+    setRecommendationErrors((current) => ({ ...current, [errorKey]: '' }))
+    try {
+      const location = await locateRecommendedPlace(choice.name, city)
+      const alreadyScheduled = itinerary.flat().some((scheduled) =>
+        scheduled.id !== slotId && normalizeName(scheduled.place.name) === normalizeName(choice.name),
+      )
+      if (alreadyScheduled) {
+        setRecommendationErrors((current) => ({ ...current, [errorKey]: 'That place is already scheduled elsewhere in your trip.' }))
+        return
+      }
+      const place: Place = {
+        name: location.name,
+        category: choice.category,
+        kind,
+        description: `${location.name} is listed in OpenStreetMap. Description and live venue details are unavailable.`,
+        address: location.address,
+        lat: location.lat,
+        lng: location.lng,
+        price: 'Price unknown (estimate unavailable)',
+      }
+      setSwaps((current) => ({ ...current, [slotId]: place }))
+    } catch (error) {
+      setRecommendationErrors((current) => ({
+        ...current,
+        [errorKey]: error instanceof Error ? error.message : 'Could not verify this place. Please try again.',
+      }))
+    } finally {
+      setResolvingChoice(null)
+    }
+  }
   const goHome = () => { setHome(true); setSubmitted(false); setStep(0); setAnswers(initialAnswers); setSwaps({}); setCatalog(null); setCatalogLoading(false); setCatalogError(false) }
 
   if (home) return <main className="home-shell">
@@ -462,6 +586,39 @@ function App() {
         {catalogLoading && <p className="catalog-status">Finding more real places from OpenStreetMap…</p>}
         {catalogError && <p className="catalog-status warning">Live place search is unavailable. Showing the curated places we have; remaining itinerary slots stay empty rather than repeating venues.</p>}
         {!catalogLoading && !catalogError && itinerary.flat().length < tripDays * 6 && <p className="catalog-status">There are not enough distinct verified places in the current catalog to fill every slot. No venue is repeated.</p>}
+        {recommendedChoices[city.city] && <details className="recommendation-browser">
+          <summary>Browse all pasted restaurant and activity ideas for {city.city}</summary>
+          <p className="recommendation-intro">Choose a suggestion to verify its mapped location and swap it into today’s plan. Unverified places won’t be added.</p>
+          {recommendationErrors.browse && <p className="recommendation-error" role="alert">{recommendationErrors.browse}</p>}
+          <div className="recommendation-columns">
+            {([
+              { title: 'Food & Dining', choices: recommendedChoices[city.city].food, kind: 'Restaurant' as const },
+              { title: 'Activities & Attractions', choices: recommendedChoices[city.city].sights, kind: undefined },
+            ]).map((section) => {
+              const groups = new Map<string, typeof section.choices>()
+              for (const choice of section.choices) groups.set(choice.category, [...(groups.get(choice.category) ?? []), choice])
+              return <section className="recommendation-section" key={section.title}>
+                <h3>{section.title}</h3>
+                {[...groups].map(([category, choices]) => <div className="recommendation-group" key={category}>
+                  <h4>{category}</h4>
+                  <div>{choices.map((choice) => {
+                    const kind = section.kind ?? (choice.category === 'Nature & Outdoors' ? 'Walk' : 'Sight')
+                    const alreadyPlanned = itinerary.flat().some((scheduled) => normalizeName(scheduled.place.name) === normalizeName(choice.name))
+                    const target = dayItems.find((scheduled) => scheduled.place.kind === kind)
+                    const requestKey = target ? `${target.id}:${normalizeName(choice.name)}` : ''
+                    return <button
+                      key={choice.name}
+                      disabled={alreadyPlanned || !target || resolvingChoice !== null}
+                      onClick={() => target && addRecommendedChoice(target.id, choice, kind, 'browse')}
+                    >
+                      {resolvingChoice === requestKey ? 'Checking… ' : alreadyPlanned ? 'In your trip · ' : 'Verify & swap · '}{choice.name}
+                    </button>
+                  })}</div>
+                </div>)}
+              </section>
+            })}
+          </div>
+        </details>}
         <div className="timeline">{dayItems.map((item, index) => {
           const pools = item.place.kind === 'Sight'
             ? tripCity?.sights ?? []
@@ -482,6 +639,18 @@ function App() {
             const category = option.category ?? 'Other verified places'
             optionGroups.set(category, [...(optionGroups.get(category) ?? []), option])
           }
+          const recommended = recommendedChoices[city.city]
+          const suggestedChoices = item.place.kind === 'Restaurant'
+            ? recommended?.food ?? []
+            : item.place.kind === 'Walk'
+              ? (recommended?.sights ?? []).filter((choice) => choice.category === 'Nature & Outdoors')
+              : (recommended?.sights ?? []).filter((choice) => choice.category !== 'Nature & Outdoors')
+          const knownNames = new Set(options.map((option) => normalizeName(option.name)))
+          const recommendationGroups = new Map<string, typeof suggestedChoices>()
+          for (const choice of suggestedChoices) {
+            if (knownNames.has(normalizeName(choice.name)) || usedElsewhere.has(normalizeName(choice.name))) continue
+            recommendationGroups.set(choice.category, [...(recommendationGroups.get(choice.category) ?? []), choice])
+          }
           return <article className="place-card" key={item.id}><div className="place-number">{index + 1}</div>
             <div className={`place-image ${item.place.kind === 'Restaurant' ? 'restaurant-image' : item.place.kind === 'Walk' ? 'walk-image' : 'activity-image'}`}>
               {item.place.kind === 'Restaurant' ? <UtensilsCrossed size={22} /> : item.place.kind === 'Walk' ? <Footprints size={22} /> : <MapPin size={22} />}
@@ -496,7 +665,18 @@ function App() {
                 <button key={option.name} onClick={() => setSwaps((current) => {
                   const isUsed = itinerary.flat().some((scheduled) => scheduled.id !== item.id && normalizeName(scheduled.place.name) === normalizeName(option.name))
                   return isUsed ? current : { ...current, [item.id]: option }
-                })}>{option.name}</button>)}</section>)}</div>
+                })}>{option.name}</button>)}</section>)}
+              {recommendationGroups.size > 0 && <p className="recommendation-help">From your pasted ideas · verify the mapped place before swapping</p>}
+              {[...recommendationGroups].map(([category, group]) =>
+                <section className="swap-category recommendation-category" key={`recommended-${category}`}><h4>{category} · ideas</h4>{group.map((choice) => {
+                  const key = `${item.id}:${normalizeName(choice.name)}`
+                  const choiceKind = item.place.kind === 'Restaurant' ? 'Restaurant' : choice.category === 'Nature & Outdoors' ? 'Walk' : 'Sight'
+                  return <button key={choice.name} disabled={resolvingChoice !== null} onClick={() => addRecommendedChoice(item.id, choice, choiceKind)}>
+                    {resolvingChoice === key ? 'Checking map… ' : ''}{choice.name}
+                  </button>
+                })}</section>)}
+              {recommendationErrors[item.id] && <p className="recommendation-error" role="alert">{recommendationErrors[item.id]}</p>}
+            </div>
           </article>
         })}</div>
         <p className="verification-note">Venue details and prices are indicative, not live availability. Map pins are approximate. Confirm exact addresses, opening hours and prices with each venue before you go.</p>
