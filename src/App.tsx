@@ -199,7 +199,7 @@ function Logo({ onClick }: { onClick?: () => void }) {
   </button>
 }
 
-type MapPoint = { name: string; lat: number; lng: number; kind: Kind }
+type MapPoint = { name: string; lat: number; lng: number; kind: Kind; day: number; order: number }
 type OverpassElement = {
   type: string
   id: number
@@ -364,15 +364,16 @@ function TripMap({ points, center }: { points: MapPoint[]; center: [number, numb
         const popup = document.createElement('div')
         const name = document.createElement('strong')
         name.textContent = point.name
-        popup.append(name, document.createElement('br'), document.createTextNode(point.kind))
-        const fillColor = point.kind === 'Restaurant' ? '#d8894d' : point.kind === 'Walk' ? '#4d927d' : '#2874a6'
-        return L.circleMarker([point.lat, point.lng], {
-          radius: 8,
-          color: '#ffffff',
-          weight: 2,
-          fillColor,
-          fillOpacity: 1,
-        }).addTo(activeMap).bindPopup(popup)
+        popup.append(name, document.createElement('br'), document.createTextNode(`Day ${point.day} · Stop ${point.order} · ${point.kind}`))
+        const markerClass = point.kind === 'Restaurant' ? 'dining' : point.kind === 'Walk' ? 'walk' : 'sight'
+        const icon = L.divIcon({
+          className: `roamly-plan-marker ${markerClass}`,
+          html: String(point.order),
+          iconSize: [30, 30],
+          iconAnchor: [15, 15],
+          popupAnchor: [0, -15],
+        })
+        return L.marker([point.lat, point.lng], { icon }).addTo(activeMap).bindPopup(popup)
       })
       if (markers.length > 1) activeMap.fitBounds(L.featureGroup(markers).getBounds().pad(0.14), { maxZoom: 14 })
       else if (markers.length === 1) activeMap.setView([points[0].lat, points[0].lng], 14)
@@ -406,7 +407,8 @@ function TripMap({ points, center }: { points: MapPoint[]; center: [number, numb
   }, [center, points])
   return <div className="map-canvas" ref={mapElement} aria-label="Map showing every itinerary place">
     {mapError && <p className="map-error" role="status">{mapError}</p>}
-    <div className="map-legend" aria-label="Map legend">
+    <div className="map-legend" role="group" aria-label="Map legend">
+      <strong>Numbers follow each day’s plan</strong>
       <span><i className="legend-food" />Dining</span>
       <span><i className="legend-sight" />Sights &amp; activities</span>
       <span><i className="legend-walk" />Walks</span>
@@ -526,8 +528,14 @@ function App() {
   }, [tripCity, tripDays, swaps, answers.food, answers.activities])
   const mapPoints = useMemo(() => {
     if (!tripCity) return []
-    const points: MapPoint[] = itinerary.flat().map(({ place }) => ({ name: place.name, lat: place.lat, lng: place.lng, kind: place.kind }))
-    return [...new Map(points.map((point) => [`${point.name}-${point.lat}-${point.lng}`, point])).values()]
+    return itinerary.flatMap((day, dayIndex) => day.map(({ place }, stopIndex) => ({
+      name: place.name,
+      lat: place.lat,
+      lng: place.lng,
+      kind: place.kind,
+      day: dayIndex + 1,
+      order: stopIndex + 1,
+    })))
   }, [tripCity, itinerary])
   const formatDate = (value: string) => value ? new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' }).format(new Date(`${value}T12:00:00`)) : ''
   const begin = () => { setHome(false); setSubmitted(false); setStep(0) }
